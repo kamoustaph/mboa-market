@@ -1,109 +1,161 @@
 # Mboa Market
 
-[![CI](https://github.com/À-COMPLÉTER/mboa-market/actions/workflows/ci.yml/badge.svg)](https://github.com/À-COMPLÉTER/mboa-market/actions/workflows/ci.yml)
+[![CI](https://github.com/kamoustaph/mboa-market/actions/workflows/ci.yml/badge.svg)](https://github.com/kamoustaph/mboa-market/actions/workflows/ci.yml)
 
-La boutique en ligne d'un marché de quartier : six conteneurs, décrits dans un seul fichier,
-`compose.yaml`. Projet 2 de la formation « Devenir ingénieur DevOps ».
+J’ai construit une boutique de démonstration pour Mboa Market avec six
+services Docker Compose, une API protégée par jeton, un cache Redis et des
+sauvegardes PostgreSQL dont j’ai testé la restauration.
 
-<!-- À COMPLÉTER : remplace ce commentaire par une phrase à toi : ce que tu as construit, et pour qui. -->
+Projet 2 de la formation « Devenir ingénieur DevOps ».
 
-## Ce qu'il y a dedans
+Boutique en ligne — https://boutique.moustapha.formationdevops.xyz
 
-```mermaid
-flowchart LR
-    nav([Navigateur]) -- "127.0.0.1:8083" --> traefik
-    subgraph front [réseau front]
-        traefik[Traefik v3.7]
-        frontend[frontend : nginx]
-    end
-    backend[backend : API Python]
-    subgraph back [réseau back, interne]
-        db[(PostgreSQL 18)]
-        redis[(Redis 8)]
-        sauvegarde[sauvegarde : cron]
-    end
-    traefik -- "/" --> frontend
-    traefik -- "/api" --> backend
-    backend --> db
-    backend --> redis
-    sauvegarde -- "pg_dump chaque minute" --> db
-    sauvegarde -- ".sql.gz" --> disque[("/var/backups/mboa-market")]
-```
+## Architecture
 
-| Service | Image | Son rôle | Réseau | Port publié |
+| Service | Image | Rôle | Réseaux | Ports publiés |
 |---|---|---|---|---|
-| `traefik` | `traefik:v3.7` | la seule porte : `/` vers le site, `/api` vers l'API | front | `127.0.0.1:8083` (la boutique), `127.0.0.1:8084` (le tableau de bord) |
-| `frontend` | `mboa-frontend:1.0`, construite ici | la page de la boutique (nginx) | front | aucun |
-| `backend` | `mboa-api:3.0`, construite ici | l'API : les produits, le cache, le compteur de visites | front et back | aucun |
-| `db` | `postgres:18-alpine` | les données, dans le volume `pgdata` | back | aucun |
-| `redis` | `redis:8.10-alpine` | la liste des produits en cache (30 s), le compteur | back | aucun |
-| `sauvegarde` | `mboa-sauvegarde:1.0`, construite ici | `pg_dump` chaque minute ; la dernière heure est gardée | back | aucun |
+| traefik | traefik:v3.7 | HTTPS et routage vers le site et l’API | front | 80 et 443 publics, tableau de bord sur 127.0.0.1:8084 |
+| frontend | mboa-frontend:1.0 | Page de la boutique servie par nginx | front | aucun |
+| backend | mboa-api:3.0 | Produits, cache et compteur de visites | front et back | aucun |
+| db | postgres:18-alpine | Produits dans le volume pgdata | back | aucun |
+| redis | redis:8.10-alpine | Cache de 30 secondes et compteur | back | aucun |
+| sauvegarde | mboa-sauvegarde:1.0 | Sauvegarde PostgreSQL chaque minute | back | aucun |
 
-## La démarrer
+Traefik transmet `/` au frontend et `/api` au backend en retirant ce préfixe.
+Le backend communique avec PostgreSQL et Redis sur le réseau interne `back`.
+Les images du backend, du frontend et de la sauvegarde sont construites par Compose.
 
-Sur un serveur Linux avec Docker Engine et le plugin Compose (`docker compose version`) :
+## Première installation
+
+Prévoir Docker Engine, le plugin Docker Compose, un nom DNS pointant vers
+le serveur et les ports 80 et 443 disponibles pour Traefik.
 
 ```bash
-git clone https://github.com/À-COMPLÉTER/mboa-market.git
+git clone https://github.com/kamoustaph/mboa-market.git
 cd mboa-market
-cp .env.exemple .env && chmod 600 .env
-sed -i "s/^POSTGRES_PASSWORD=.*/POSTGRES_PASSWORD=$(openssl rand -hex 16)/" .env
-sed -i "s/^REDIS_PASSWORD=.*/REDIS_PASSWORD=$(openssl rand -hex 16)/" .env
+(umask 077; cp .env.exemple .env)
+chmod 600 .env
+```
+
+Générer les trois secrets lors de cette première installation.
+
+```bash
+for variable in POSTGRES_PASSWORD REDIS_PASSWORD MBOA_JETON; do
+    secret=$(openssl rand -hex 16)
+    if grep -q "^${variable}=" .env; then
+        sed -i "s/^${variable}=.*/${variable}=${secret}/" .env
+    else
+        printf '%s=%s\n' "$variable" "$secret" >> .env
+    fi
+done
+unset secret variable
+nano .env
+```
+
+Dans `.env`, renseigner les paramètres de la base et le domaine.
+Mon installation utilise `DOMAINE=boutique.moustapha.formationdevops.xyz`.
+Conserver les secrets existants lors des démarrages suivants.
+
+```bash
 sudo install -d -m 700 /var/backups/mboa-market
-sudo docker compose up -d --build
-sudo docker compose ps                        # six services, « healthy »
-curl -s http://127.0.0.1:8083/api/sante       # {"etat":"ok","base":"ok","cache":"ok"}
+sudo install -d -m 700 /var/lib/mboa-market/letsencrypt
+sudo docker compose config --quiet &&
+    sudo docker compose up -d --build --wait --wait-timeout 180
+sudo docker compose ps
 ```
 
-La boutique n'écoute que sur le serveur lui-même (`127.0.0.1`). Depuis ton ordinateur, ouvre un
-tunnel SSH, puis http://localhost:8083 (la boutique) et http://localhost:8084/dashboard/ (Traefik) :
+Traefik obtient et renouvelle le certificat Let's Encrypt. HTTP redirige vers HTTPS.
+Les six services doivent devenir `healthy`.
+
+## Vérifier la boutique
 
 ```bash
-ssh -N -L 8083:127.0.0.1:8083 -L 8084:127.0.0.1:8084 <compte>@<serveur>
+curl -I http://boutique.moustapha.formationdevops.xyz/
+curl -sS https://boutique.moustapha.formationdevops.xyz/api/sante
+curl -sI https://boutique.moustapha.formationdevops.xyz/api/produits
 ```
 
-## Les sauvegardes
+La santé indique `"etat":"ok"`, `"base":"ok"` et `"cache":"ok"`.
+Deux lectures rapprochées des produits donnent `X-Cache: MISS`, puis `HIT`
+lorsque le cache était initialement vide.
 
-- Le service `sauvegarde` lance `pg_dump` chaque minute (`sauvegarde/crontab`). Le fichier est
-  compressé, relu (`gzip -t`), et ne prend son nom en `.sql.gz` qu'une fois complet.
-- Les fichiers arrivent dans `/var/backups/mboa-market` (réglable dans `.env` :
-  `DOSSIER_SAUVEGARDES`), hors du dépôt : ils ne partent jamais sur GitHub. Droits 600 : root
-  seul les lit.
-- La dernière heure est gardée (`GARDER_MINUTES`). Le service est `healthy` tant que la dernière
-  sauvegarde a moins de 2 minutes.
-
-Restaurer :
+La lecture des produits est publique. Leur ajout exige le jeton de `.env`.
+Cette commande transmet le jeton par l’entrée standard de curl.
 
 ```bash
-sudo ./restaurer.sh                                                          # la liste
-sudo ./restaurer.sh /var/backups/mboa-market/boutique-AAAAMMJJ-HHMM.sql.gz   # celle-ci
+sed -n 's/^MBOA_JETON=/Authorization: Bearer /p' .env |
+  curl -sS -H @- -X POST \
+    -H 'Content-Type: application/json' \
+    -d '{"nom":"Savon noir","prix":600}' \
+    https://boutique.moustapha.formationdevops.xyz/api/produits
 ```
 
-Choisis la sauvegarde d'**avant** l'incident : juste après une panne, la plus récente peut être
-celle d'une base vide.
+## Tableau de bord
 
-Chaque minute, c'est pour voir les fichiers arriver. En production : une sauvegarde par nuit,
-gardée plusieurs semaines, et une copie hors du serveur (la règle 3-2-1).
+Le tableau de bord Traefik reste sur `127.0.0.1:8084`.
+Depuis mon ordinateur, je peux ouvrir un tunnel SSH.
 
-## La sécurité
+```bash
+ssh -N -L 8084:127.0.0.1:8084 moustapha@boutique.moustapha.formationdevops.xyz
+```
 
-- **Une seule porte** : Traefik, sur `127.0.0.1` seulement. Ni la base, ni Redis, ni l'API ne
-  publient de port, et le réseau `back` est interne (pas d'Internet).
-- **Les secrets** sont dans `.env` (droits 600), jamais dans Git : `.gitignore` le refuse, et la CI
-  le vérifie à chaque push.
-- **L'API** tourne sous un compte sans droits (uid 10001). **Redis** demande un mot de passe.
-- **Traefik lit le socket Docker**, en lecture seule (`:ro`). Attention : `:ro` empêche de
-  remplacer le fichier, pas de donner des ordres à Docker. Qui contrôle Traefik contrôle le
-  serveur. En production, on met devant un proxy du socket qui ne laisse passer que la lecture.
-- **Le tableau de bord** de Traefik n'a pas de mot de passe (`--api.insecure`) : il reste sur
-  `127.0.0.1`.
+Ouvrir ensuite http://localhost:8084/dashboard/.
 
-## Ce que j'ai appris
+## Sauvegardes et restauration
 
-<!-- À COMPLÉTER : remplace ce commentaire par trois choses que tu as apprises, avec tes mots. -->
+Le service `sauvegarde` lance `pg_dump` chaque minute.
+Chaque archive est compressée, vérifiée avec `gzip -t`, puis renommée en `.sql.gz`.
+Les fichiers incomplets portent temporairement l’extension `.part`.
+
+Les archives vivent dans `/var/backups/mboa-market`, hors du dépôt.
+Le dossier est en mode 700 et les archives en mode 600, accessibles à root.
+Le dossier peut être réglé avec `DOSSIER_SAUVEGARDES` dans `.env`.
+La rotation conserve environ une heure de sauvegardes.
+
+```bash
+sudo docker compose logs --tail 20 sauvegarde
+sudo ./restaurer.sh
+sudo ./restaurer.sh boutique-AAAAMMJJ-HHMM.sql.gz
+```
+
+Remplacer le nom d’archive par celui sélectionné dans la liste.
+Choisir une sauvegarde antérieure à l’incident.
+La restauration remplace les données et vide le cache des produits.
+
+## Exercice de restauration réalisé
+
+J’ai ajouté « Savon noir », vérifié sa présence dans une sauvegarde, puis
+supprimé les volumes du projet avec `docker compose down -v`.
+Après recréation, la base contenait uniquement les six produits initiaux.
+La restauration a fait revenir « Savon noir » et les dates des produits sauvegardés.
+
+Le certificat a été conservé dans `/var/lib/mboa-market/letsencrypt`,
+un dossier de la VM situé hors des volumes supprimés.
+
+## Sécurité
+
+- Traefik constitue la porte publique sur les ports 80 et 443.
+- PostgreSQL, Redis, le backend, le frontend et la sauvegarde ne publient aucun port.
+- Le réseau `back` est interne.
+- Les trois secrets restent dans `.env`, en mode 600 et ignoré par Git.
+- Le backend s’exécute avec l’UID 10001 et vérifie le jeton pour ajouter un produit.
+- Redis exige un mot de passe.
+- Le tableau de bord Traefik reste sur l’adresse locale.
+- Traefik monte le socket Docker avec `:ro`. Ce montage donne accès à l’API Docker,
+  qui demeure un accès privilégié au serveur.
+- Les sauvegardes restent hors du dépôt et sont réservées à root.
+
+Valider Compose avec `sudo docker compose config --quiet` pour préserver
+la confidentialité des valeurs interpolées.
+
+## Ce que j’ai appris
+
+- Séparer les services avec des réseaux Compose et attendre leur état de santé.
+- Publier une boutique en HTTPS et vérifier le fonctionnement du cache Redis.
+- Restaurer PostgreSQL après suppression de son volume et retrouver les produits.
 
 ## Auteur
 
-À COMPLÉTER : ton prénom, ton nom, et un lien vers ton profil (GitHub ou LinkedIn).
+Moustapha Ka — https://github.com/kamoustaph
 
-Licence MIT : voir `LICENSE`.
+Licence MIT — voir `LICENSE`.
