@@ -113,6 +113,26 @@ services:
       timeout: 3s
       retries: 3
     restart: unless-stopped
+  sauvegarde:
+    build: ./sauvegarde
+    image: mboa-sauvegarde:1.0
+    environment:
+      PGHOST: db
+      PGDATABASE: ${POSTGRES_DB}
+      PGUSER: ${POSTGRES_USER}
+      PGPASSWORD: ${POSTGRES_PASSWORD}
+      GARDER_MINUTES: "60"
+      TZ: Africa/Douala
+    volumes:
+      - ${DOSSIER_SAUVEGARDES:-/var/backups/mboa-market}:/sauvegardes
+    tmpfs:
+      - /var/lib/postgresql
+    networks: [back]
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: unless-stopped
+
 networks:
   front:
   back:
