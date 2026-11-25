@@ -14,6 +14,7 @@ Les réglages viennent de l'environnement (compose.yaml, qui les prend dans .env
   MBOA_REDIS_HOST               le nom du service Redis (par défaut « redis »)
   REDIS_PASSWORD                le mot de passe de Redis
 """
+import hmac
 import json
 import os
 import socket
@@ -140,6 +141,18 @@ def lister():
     except redis.RedisError:
         pass  # sans cache, on sert quand même
     return json_brut(texte, **{"X-Cache": "MISS"})
+
+
+@app.before_request
+def verifier_jeton():
+    if request.method == "POST" and request.path == "/produits":
+        jeton = os.environ.get("MBOA_JETON", "")
+        if not jeton:
+            return jsonify(erreur="jeton API non configuré"), 503
+        attendu = ("Bearer " + jeton).encode("utf-8")
+        recu = request.headers.get("Authorization", "").encode("utf-8")
+        if not hmac.compare_digest(recu, attendu):
+            return jsonify(erreur="authentification requise"), 401
 
 
 @app.post("/produits")
