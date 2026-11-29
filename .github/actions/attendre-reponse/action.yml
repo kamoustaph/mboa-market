@@ -1,0 +1,48 @@
+﻿name: Attendre une reponse
+description: Attend une reponse HTTP contenant le texte attendu
+
+inputs:
+  adresse:
+    description: URL a interroger
+    required: true
+  contient:
+    description: Texte attendu
+    required: true
+  certificat:
+    description: verifier ou ignorer le certificat TLS
+    default: verifier
+
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        ADRESSE: ${{ inputs.adresse }}
+        CONTIENT: ${{ inputs.contient }}
+        CERTIFICAT: ${{ inputs.certificat }}
+      run: |
+        set -euo pipefail
+
+        options=(--fail --silent --show-error --connect-timeout 3 --max-time 5)
+
+        case "$CERTIFICAT" in
+          verifier) ;;
+          ignorer) options+=(--insecure) ;;
+          *) echo "Valeur certificat invalide"; exit 2 ;;
+        esac
+
+        fichier=$(mktemp)
+        trap 'rm -f "$fichier"' EXIT
+
+        for tentative in {1..30}; do
+          echo "Tentative $tentative/30"
+          if curl "${options[@]}" --output "$fichier" "$ADRESSE" &&
+             grep -Fq -- "$CONTIENT" "$fichier"; then
+            echo "Reponse attendue recue."
+            exit 0
+          fi
+          sleep 2
+        done
+
+        echo "::error::Aucune reponse conforme apres 30 tentatives."
+        exit 1
