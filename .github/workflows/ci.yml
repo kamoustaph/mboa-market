@@ -26,14 +26,21 @@ jobs:
                   exit 1
                 fi
 
-            - name: un .env de test 
+            - name: un .env de test
+              shell: bash
               run: |
+                umask 077
                 cp .env.exemple .env
-                sed -i "s|^POSTGRES_PASSWORD=.*|POSTGRES_PASSWORD=$(openssl rand -base64 16)|" .env
-                sed -i "s|^REDIS_PASSWORD=.*|REDIS_PASSWORD=$(openssl rand -base64 16)|" .env
-                sed -i "s|^MBOA_JETON=.*|MBOA_JETON=$(openssl rand -base64 16)|" .env
-                sed -i "s|^DOMAINE=.*|DOMAINE=localhost|" .env
-                sed -i "s|^DOSSIER_SAUVEGARDE=.*|DOSSIER_SAUVEGARDE=${RUNNER_TEMP}/sauvegarde|" .env
+
+                for variable in POSTGRES_PASSWORD REDIS_PASSWORD MBOA_JETON; do
+                  sed -i "/^${variable}=/d" .env
+                  printf '%s=%s\n' "$variable" "$(openssl rand -hex 16)" >> .env
+                done
+
+                sed -i '/^DOMAINE=/d; /^DOSSIER_SAUVEGARDES=/d' .env
+                printf 'DOMAINE=localhost\n' >> .env
+                printf 'DOSSIER_SAUVEGARDES=%s/sauvegardes\n' "$RUNNER_TEMP" >> .env
+                chmod 600 .env
 
                 
             - name: verifier que compose.yaml est valide 
