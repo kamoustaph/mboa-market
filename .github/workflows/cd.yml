@@ -1,0 +1,71 @@
+# livraison continue (CD) workflow for GitHub Actions 
+
+name: livraison continue 
+
+on: 
+  push:
+    tags: ["v[0-9]+.[0-9]+.[0-9]+"]  # only run on tags like v1.2.3
+
+permissions: {} 
+
+concurrency: 
+  group: livraison-continue
+  cancel-in-progress: false 
+
+jobs:
+#   tests: 
+#     name: run tests 
+#     uses: $/.github/workflows/ci.yml    
+#     permissions: 
+#       contents: read 
+
+  images: 
+    name: build images 
+    # needs: tests
+    runs-on: ubuntu-24.04
+    permissions: 
+      contents: read
+      packages: write
+    env:
+      MBOA_VERSION: ${{ github.ref_name }}
+      ACTOR: ${{ github.actor }}
+      REPOSITORY: ${{ github.repository }}
+    steps:
+      - name: cloner le code 
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      
+      - name: se connecter a ghcr.io 
+        env:
+          JETON: ${{ github.token }}
+        run: echo $JETON | docker login ghcr.io -u ${{ github.actor }} --password-stdin
+
+      - name: construire et pouser les trois image
+        run: | 
+            cp .env.exemple .env 
+            # Recuperer les variable au niveau Secrets du repo (Settings / Secrets and variables / Actions)
+            docker compose -f compose.prod.yml build backend frontend sauvegarde
+            docker compose -f compose.prod.yml push backend frontend sauvegarde
+        
+
+  release: 
+    name: create release
+    needs: images 
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: creer la release avec ses notes 
+        env:
+            GH_TOKEN: ${{ github.token }}
+            GH_REPO: ${{ github.repository }}
+            VERSION: ${{ github.ref_name }}
+        run: |
+            if gh release view $VERSION 2>/dev/null; then
+                echo "la release $VERSION existe deja"
+            else
+                echo "creer la release $VERSION"
+                gh release create $VERSION --repo $GH_REPO --title "Release $VERSION" 
+            fi
