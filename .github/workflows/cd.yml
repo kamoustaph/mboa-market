@@ -43,11 +43,11 @@ jobs:
 
       - name: construire et pouser les trois image
         run: | 
-            cp .env.exemple .env 
-            # Recuperer les variable au niveau Secrets du repo (Settings / Secrets and variables / Actions)
-            docker compose -f compose.prod.yml build backend frontend sauvegarde
-            docker compose -f compose.prod.yml push backend frontend sauvegarde
-        
+          cp .env.exemple .env 
+          # Recuperer les variable au niveau Secrets du repo (Settings / Secrets and variables / Actions)
+          docker compose -f compose.prod.yml build backend frontend sauvegarde
+          docker compose -f compose.prod.yml push backend frontend sauvegarde
+    
 
   release: 
     name: create release
@@ -59,13 +59,13 @@ jobs:
     steps:
       - name: creer la release avec ses notes 
         env:
-            GH_TOKEN: ${{ github.token }}
-            GH_REPO: ${{ github.repository }}
-            VERSION: ${{ github.ref_name }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ github.ref_name }}
         run: |
-            if gh release view $VERSION 2>/dev/null; then
-                echo "la release $VERSION existe deja"
-            else
-                echo "creer la release $VERSION"
-                gh release create $VERSION --repo $GH_REPO --title "Release $VERSION" 
-            fi
+          if gh release view $VERSION 2>/dev/null; then
+            echo "la release $VERSION existe deja"
+          else
+            echo "creer la release $VERSION"
+            gh release create $VERSION --repo $GH_REPO --title "Release $VERSION" 
+          fi
