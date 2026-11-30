@@ -1,71 +1,217 @@
-# livraison continue (CD) workflow for GitHub Actions 
+name: livraison continue
 
-name: livraison continue 
-
-on: 
+on:
   push:
-    tags: ["v[0-9]+.[0-9]+.[0-9]+"]  # only run on tags like v1.2.3
+    tags: ["v[0-9]+.[0-9]+.[0-9]+"]
+      
 
-permissions: {} 
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version déjà publiée à déployer, exemple v1.1.0"
+        required: true
+        type: string
 
-concurrency: 
+permissions: {}
+
+concurrency:
   group: livraison-continue
-  cancel-in-progress: false 
+  cancel-in-progress: false
 
 jobs:
-#   tests: 
-#     name: run tests 
-#     uses: $/.github/workflows/ci.yml    
-#     permissions: 
-#       contents: read 
+  tests:
+    name: Tests
+    if: github.event_name == 'push'
+    uses: ./.github/workflows/ci.yml
+    permissions:
+      contents: read
 
-  images: 
-    name: build images 
-    # needs: tests
+  images:
+    name: Images
+    needs: tests
     runs-on: ubuntu-24.04
-    permissions: 
+    timeout-minutes: 20
+    permissions:
       contents: read
       packages: write
+
     env:
       MBOA_VERSION: ${{ github.ref_name }}
-      ACTOR: ${{ github.actor }}
-      REPOSITORY: ${{ github.repository }}
+
     steps:
-      - name: cloner le code 
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Cloner le code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      
-      - name: se connecter a ghcr.io 
+
+      - name: Vérifier la version
+        shell: bash
+        run: |
+          [[ "$MBOA_VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || {
+            echo "::error::Version attendue : v1.2.3"
+            exit 1
+          }
+
+      - name: Se connecter à GHCR
         env:
           JETON: ${{ github.token }}
-        run: echo $JETON | docker login ghcr.io -u ${{ github.actor }} --password-stdin
+          ACTEUR: ${{ github.actor }}
+        run: |
+          printf '%s' "$JETON" |
+            docker login ghcr.io -u "$ACTEUR" --password-stdin
 
-      - name: construire et pouser les trois image
-        run: | 
-          cp .env.exemple .env 
-          # Recuperer les variable au niveau Secrets du repo (Settings / Secrets and variables / Actions)
-          docker compose -f compose.prod.yml build backend frontend sauvegarde
-          docker compose -f compose.prod.yml push backend frontend sauvegarde
-    
+      - name: Construire les trois images
+        shell: bash
+        env:
+          DEPOT: ${{ github.repository }}
+        run: |
+          set -euo pipefail
 
-  release: 
-    name: create release
-    needs: images 
+          for service in backend frontend sauvegarde; do
+            case "$service" in
+              backend) image=mboa-api ;;
+              frontend) image=mboa-frontend ;;
+              sauvegarde) image=mboa-sauvegarde ;;
+            esac
+
+            docker build \
+              --label "org.opencontainers.image.source=https://github.com/$DEPOT" \
+              --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+              --label "org.opencontainers.image.version=$MBOA_VERSION" \
+              --tag "ghcr.io/kamoustaph/$image:$MBOA_VERSION" \
+              "./$service"
+          done
+
+      - name: Publier les trois images
+        shell: bash
+        run: |
+          set -euo pipefail
+          for image in mboa-api mboa-frontend mboa-sauvegarde; do
+            docker push "ghcr.io/kamoustaph/$image:$MBOA_VERSION"
+          done
+
+      - name: Fermer la connexion GHCR
+        if: always()
+        run: docker logout ghcr.io
+
+  release:
+    name: Release
+    needs: images
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 5
     permissions:
       contents: write
+
     steps:
-      - name: creer la release avec ses notes 
+      - name: Créer la release et ses notes
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           VERSION: ${{ github.ref_name }}
+        shell: bash
         run: |
-          if gh release view $VERSION 2>/dev/null; then
-            echo "la release $VERSION existe deja"
+          set -euo pipefail
+
+          if gh release view "$VERSION" >/dev/null 2>&1; then
+            echo "La release $VERSION existe déjà."
           else
-            echo "creer la release $VERSION"
-            gh release create $VERSION --repo $GH_REPO --title "Release $VERSION" 
+            gh release create "$VERSION" \
+              --verify-tag \
+              --title "Mboa Market $VERSION" \
+              --generate-notes
           fi
+
+  production:
+    name: Production
+    needs: release
+    if: >-
+      ${{
+        always() &&
+        (
+          needs.release.result == 'success' ||
+          github.event_name == 'workflow_dispatch'
+        )
+      }}
+
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+
+    environment:
+      name: production
+      url: https://boutique.moustapha.formationdevops.xyz
+
+    permissions:
+      contents: read
+
+    env:
+      VERSION: ${{ inputs.version || github.ref_name }}
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      SERVEUR: ${{ vars.SERVEUR }}
+
+    steps:
+      - name: Vérifier la version et sa release
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          [[ "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || {
+            echo "::error::Version attendue : v1.2.3"
+            exit 1
+          }
+
+          gh release view "$VERSION" >/dev/null
+          test -n "$SERVEUR"
+
+      - name: Préparer SSH
+        shell: bash
+        env:
+          CLE: ${{ secrets.CLE_DEPLOIEMENT }}
+          HOTE_CONNU: ${{ secrets.HOTE_CONNU }}
+        run: |
+          set -euo pipefail
+          test -n "$CLE"
+          test -n "$HOTE_CONNU"
+
+          install -d -m 700 "$HOME/.ssh"
+          umask 077
+          printf '%s\n' "$CLE" > "$HOME/.ssh/mboa"
+          printf '%s\n' "$HOTE_CONNU" > "$HOME/.ssh/known_hosts"
+
+      - name: Déployer la version sur la VM
+        shell: bash
+        run: |
+          ssh \
+            -i "$HOME/.ssh/mboa" \
+            -o IdentitiesOnly=yes \
+            -o BatchMode=yes \
+            -o StrictHostKeyChecking=yes \
+            "deploy@$SERVEUR" \
+            "$VERSION"
+
+      - name: Vérifier la boutique en production
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          for tentative in {1..30}; do
+            if curl --fail --silent --show-error \
+              --connect-timeout 5 --max-time 10 \
+              https://boutique.moustapha.formationdevops.xyz/api/sante |
+              python3 -c '
+          import json, sys
+          etat = json.load(sys.stdin)
+          assert all(etat.get(k) == "ok" for k in ("etat", "base", "cache"))
+          '; then
+              echo "Production opérationnelle : $VERSION"
+              exit 0
+            fi
+            sleep 2
+          done
+
+          echo "::error::La vérification de production a échoué."
+          exit 1
+
+      - name: Supprimer la clé du runner
+        if: always()
+        run: rm -f "$HOME/.ssh/mboa"

@@ -1,68 +1,111 @@
-name: ci 
-on: 
+name: ci
+
+on:
   pull_request:
   push:
     branches: [main]
   workflow_call:
 
-permissions: {}     
+permissions: {}
 
-jobs: 
-    tests: 
-        name: run tests 
-        runs-on: ubuntu-latest
-        timeout-minutes: 10
-        permissions: 
-            contents: read
-        steps: 
-            - name: clone the code 
-              uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-              with:
-                persist-credentials: false
+jobs:
+  tests:
+    name: Tester les six services
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
 
-            - name: no secrets in this repo 
-              run: |
-                if git ls-files | grep -E '(^|/)\.env$|\.pem$|\.key$|\.crt$'; then
-                  echo "des secrets ont ete trouve dans le repo, merci de les supprimer"
-                  exit 1
-                fi
+    env:
+      COMPOSE_FILE: compose.yaml:compose.ci.yaml
 
-            - name: un .env de test 
-              run: |
-                cp .env.exemple .env
-                sed -i "s|^POSTGRES_PASSWORD=.*|POSTGRES_PASSWORD=$(openssl rand -base64 16)|" .env
-                sed -i "s|^REDIS_PASSWORD=.*|REDIS_PASSWORD=$(openssl rand -base64 16)|" .env
-                sed -i "s|^MBOA_JETON=.*|MBOA_JETON=$(openssl rand -base64 16)|" .env
-                sed -i "s|^DOMAINE=.*|DOMAINE=localhost|" .env
-                sed -i "s|^DOSSIER_SAUVEGARDE=.*|DOSSIER_SAUVEGARDE=${RUNNER_TEMP}/sauvegarde|" .env
+    steps:
+      - name: Cloner le code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
 
-                
-            - name: verifier que compose.yaml est valide 
-              run: docker compose -f compose.yaml config --quiet 
+      - name: Vérifier les fichiers sensibles
+        shell: bash
+        run: |
+          if git ls-files | grep -E '(^|/)\.env$|\.sql\.gz$|\.pem$|\.key$'; then
+            echo "::error::Un fichier sensible est suivi par Git."
+            exit 1
+          fi
 
-            - name: lancer les six services 
-              run: docker compose -f compose.yaml up -d --build --wait --wait-timeout 240 
-            
-            - name: attendre que le service web reponde
-              uses: ./.github/actions/attendre-response
-              with: 
-                addresse: "http://localhost/api/sante"
-                contient: '"etat":"ok"'
-                certificat: "ignorer"
+      - name: Créer les variables de test
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          cp .env.exemple .env
 
-            - name: attendre reponse du site web 
-              uses: ./.github/actions/attendre-response
-              with: 
-                addresse: "http://localhost/"
-                contient: "Mboa Market"
-                certificat: "ignorer"
+          for variable in POSTGRES_PASSWORD REDIS_PASSWORD MBOA_JETON; do
+            sed -i "/^${variable}=/d" .env
+            printf '%s=%s\n' "$variable" "$(openssl rand -hex 16)" >> .env
+          done
 
-            - name: les journaux  
-              if: failure()
-              run: | 
-                docker compose -f compose.yaml ps --all 
-                docker compose -f compose.yaml logs --tail=50  
-                
-            - name: tout arreter 
-              if: always()
-              run: docker compose -f compose.yaml down --volumes --remove-orphans    
+          sed -i '/^DOMAINE=/d; /^DOSSIER_SAUVEGARDES=/d' .env
+          printf 'DOMAINE=localhost\n' >> .env
+          printf 'DOSSIER_SAUVEGARDES=%s/sauvegardes\n' "$RUNNER_TEMP" >> .env
+
+          chmod 600 .env
+          sudo install -d -m 700 "$RUNNER_TEMP/sauvegardes"
+
+      - name: Configurer HTTPS local pour la CI
+        shell: bash
+        run: |
+          cat > compose.ci.yaml <<'EOF'
+          services:
+            traefik:
+              command:
+                - --entrypoints.web.address=:80
+                - --entrypoints.web.http.redirections.entrypoint.to=websecure
+                - --entrypoints.web.http.redirections.entrypoint.scheme=https
+                - --entrypoints.websecure.address=:443
+                - --entrypoints.websecure.http.tls=true
+                - --providers.docker=true
+                - --providers.docker.exposedbydefault=false
+                - --providers.docker.network=mboa-market_front
+                - --api.dashboard=true
+                - --api.insecure=true
+                - --ping=true
+                - --accesslog=true
+          EOF
+
+      - name: Valider Compose
+        run: docker compose config --quiet
+
+      - name: Construire et démarrer les six services
+        run: docker compose up -d --build --wait --wait-timeout 240
+
+      - name: Tester la santé de l’API
+        uses: ./.github/actions/attendre-reponse
+        with:
+          adresse: https://localhost/api/sante
+          contient: '"etat":"ok"'
+          certificat: ignorer
+
+      - name: Tester le site
+        uses: ./.github/actions/attendre-reponse
+        with:
+          adresse: https://localhost/
+          contient: Mboa Market
+          certificat: ignorer
+
+      - name: Afficher les journaux
+        if: always()
+        shell: bash
+        run: |
+          if [ -f .env ] && [ -f compose.ci.yaml ]; then
+            docker compose ps --all
+            docker compose logs --no-color --tail=100
+          fi
+
+      - name: Tout arrêter
+        if: always()
+        shell: bash
+        run: |
+          if [ -f .env ] && [ -f compose.ci.yaml ]; then
+            docker compose down --volumes --remove-orphans
+          fi

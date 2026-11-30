@@ -1,0 +1,145 @@
+
+name: mboa-market
+
+services:
+  db:
+    image: postgres:18-alpine
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB}
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?il manque dans .env, cp .env.exemple .env}
+    volumes:
+      - pgdata:/var/lib/postgresql
+      - ./db/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    networks: [back]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+
+  redis:
+    image: redis:8.10-alpine
+    command:
+      - redis-server
+      - --requirepass
+      - ${REDIS_PASSWORD:?il manque dans .env, cp .env.exemple .env}
+      - --save
+      - "60"
+      - "1"
+    environment:
+      REDISCLI_AUTH: ${REDIS_PASSWORD}
+    volumes:
+      - redisdata:/data
+    networks: [back]
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli ping | grep -q PONG"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+  
+  backend:
+    build: ./backend
+    image: ghcr.io/kamoustaph/mboa-api:${MBOA_VERSION:?version obligatoire}
+    environment:
+      MBOA_DB_HOST: db
+      POSTGRES_DB: ${POSTGRES_DB}
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      MBOA_REDIS_HOST: redis
+      REDIS_PASSWORD: ${REDIS_PASSWORD}
+      MBOA_JETON: ${MBOA_JETON:?il manque dans .env, cp .env.exemple .env}
+    networks: [front, back]
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    labels:
+      - traefik.enable=true
+      - traefik.http.routers.api.rule=Host(`${DOMAINE}`) && PathPrefix(`/api`)
+      - traefik.http.routers.api.entrypoints=websecure
+      - traefik.http.routers.api.middlewares=sans-prefixe-api,limite-api
+      - traefik.http.middlewares.sans-prefixe-api.stripprefix.prefixes=/api
+      - traefik.http.middlewares.limite-api.ratelimit.average=20
+      - traefik.http.middlewares.limite-api.ratelimit.burst=40
+      - traefik.http.services.api.loadbalancer.server.port=8000
+    restart: unless-stopped
+
+  frontend:
+    build: ./frontend
+    # Service frontend
+    image: ghcr.io/kamoustaph/mboa-frontend:${MBOA_VERSION:?version obligatoire}
+    networks: [front]
+    labels:
+      - traefik.enable=true
+      - traefik.http.routers.site.rule=Host(`${DOMAINE:?il manque DOMAINE dans .env}`)
+      - traefik.http.routers.site.entrypoints=websecure
+      - traefik.http.services.site.loadbalancer.server.port=80
+    restart: unless-stopped
+
+  
+  traefik:
+    image: traefik:v3.7
+    command:
+      - --entrypoints.web.address=:80
+      - --entrypoints.web.http.redirections.entrypoint.to=websecure
+      - --entrypoints.web.http.redirections.entrypoint.scheme=https
+      - --entrypoints.websecure.address=:443
+      - --entrypoints.websecure.http.tls.certresolver=letsencrypt
+      - --global.aliasheadersstrategy=delete
+      - --certificatesresolvers.letsencrypt.acme.httpchallenge.entrypoint=web
+      - --certificatesresolvers.letsencrypt.acme.storage=/letsencrypt/acme.json
+      - --providers.docker=true
+      - --providers.docker.exposedbydefault=false
+      - --providers.docker.network=mboa-market_front
+      - --api.dashboard=true
+      - --api.insecure=true
+      - --ping=true
+      - --accesslog=true
+    ports:
+      - "0.0.0.0:80:80"
+      - "0.0.0.0:443:443"
+      - "127.0.0.1:8084:8080"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - /var/lib/mboa-market/letsencrypt:/letsencrypt
+    networks: [front]
+    healthcheck:
+      test: ["CMD", "traefik", "healthcheck", "--ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+    restart: unless-stopped
+
+  sauvegarde:
+    build: ./sauvegarde
+    # Service sauvegarde
+    image: ghcr.io/kamoustaph/mboa-sauvegarde:${MBOA_VERSION:?version obligatoire}
+    environment:
+      PGHOST: db
+      PGDATABASE: ${POSTGRES_DB}
+      PGUSER: ${POSTGRES_USER}
+      PGPASSWORD: ${POSTGRES_PASSWORD}
+      GARDER_MINUTES: "60"
+      TZ: Europe/France
+    volumes:
+      - ${DOSSIER_SAUVEGARDES:-/var/backups/mboa-market}:/sauvegardes
+    tmpfs:
+      - /var/lib/postgresql
+    networks: [back]
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: unless-stopped
+      
+networks:
+  front:
+  back:
+    internal: true
+
+volumes:
+  pgdata:
+  redisdata:
