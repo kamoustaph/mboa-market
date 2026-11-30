@@ -159,3 +159,90 @@ la confidentialité des valeurs interpolées.
 Moustapha Ka — https://github.com/kamoustaph
 
 Licence MIT — voir `LICENSE`.
+
+## Intégration et livraison continues
+
+[![CI](https://github.com/kamoustaph/mboa-market/actions/workflows/ci.yml/badge.svg)](https://github.com/kamoustaph/mboa-market/actions/workflows/ci.yml)
+[![Livraison continue](https://github.com/kamoustaph/mboa-market/actions/workflows/cd.yml/badge.svg)](https://github.com/kamoustaph/mboa-market/actions/workflows/cd.yml)
+
+La version `v1.1.0` a été livrée avec succès après approbation manuelle.
+La boutique est accessible sur https://boutique.moustapha.formationdevops.xyz.
+
+### CI : vérifier chaque changement
+
+À chaque push sur `main` ou pull request, GitHub Actions :
+
+1. Vérifie les noms des fichiers suivis pour détecter certains fichiers sensibles.
+2. Génère un environnement de test avec des secrets temporaires.
+3. Valide la configuration Docker Compose.
+4. Construit et démarre les six services sur un runner neuf.
+5. Vérifie le site et la santé de l’API avec l’action composite `attendre-reponse`.
+6. Affiche les journaux et supprime les ressources de test.
+
+Les tests utilisent HTTPS sur localhost avec un certificat de test.
+La vérification du certificat est désactivée uniquement pour ces tests locaux.
+
+### CD : livrer une version
+
+Le push d’un tag de version, par exemple `v1.1.0`, déclenche :
+
+| Job | Rôle |
+|---|---|
+| Tests | Réutilise la CI et vérifie les six services |
+| Images | Construit et publie les trois images applicatives sur GHCR |
+| Release | Crée la release GitHub et ses notes |
+| Production | Attend une approbation, déploie sur la VM et vérifie la santé de l’API |
+
+Les images portent toutes le même numéro de version :
+
+- `ghcr.io/kamoustaph/mboa-api:v1.1.0`
+- `ghcr.io/kamoustaph/mboa-frontend:v1.1.0`
+- `ghcr.io/kamoustaph/mboa-sauvegarde:v1.1.0`
+
+Pour publier une nouvelle version, choisir un tag encore inutilisé :
+
+```bash
+git tag -a v1.1.1 -m "Mboa Market 1.1.1"
+git push origin v1.1.1
+```
+
+Puis ouvrir Actions → livraison continue et approuver le déploiement
+dans l’environnement `production`.
+
+### Configuration de production
+
+L’environnement GitHub `production` contient :
+
+| Type | Nom | Usage |
+|---|---|---|
+| Secret | `CLE_DEPLOIEMENT` | Clé privée SSH dédiée à la livraison |
+| Secret | `HOTE_CONNU` | Identification vérifiée de la VM SSH |
+| Variable | `SERVEUR` | Adresse de la VM |
+
+La clé publique est autorisée pour le compte `deploy`, avec une commande
+forcée vers `/usr/local/sbin/mboa-deployer`. Son autorisation sudo est limitée
+à ce programme et à un numéro de version.
+
+Le script récupère `compose.prod.yml` et `db/init.sql` depuis le tag,
+télécharge les images publiées et met à jour les services sans construction
+sur la VM. Il conserve le projet Compose `mboa-market` et ses volumes.
+
+Les secrets applicatifs restent dans `/home/moustapha/mboa-market/.env`.
+Les images GHCR sont publiques pour permettre leur téléchargement sans
+identifiant sur la VM.
+
+### Revenir à une version précédente
+
+Dans Actions → livraison continue → Run workflow :
+
+1. Sélectionner la branche `main`.
+2. Indiquer une version déjà publiée.
+3. Lancer le workflow.
+4. Approuver le déploiement dans `production`.
+
+Ce lancement manuel redéploie les images et la configuration de la version
+choisie. Il ne reconstruit pas les images et ne restaure pas PostgreSQL.
+Une restauration des données utilise une sauvegarde et la procédure dédiée.
+
+La livraison `v1.1.0` a été vérifiée. Le retour à une version précédente
+reste à tester.
